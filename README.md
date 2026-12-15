@@ -67,7 +67,10 @@ Use the `sessions show` subcommand to inspect a single session transcript and ex
 
 ```bash
 sessions show <path/to/transcript.jsonl> [--messages]
+sessions show <session-id-prefix> [--messages]
 ```
+
+Give a path, or the start of a session ID: the 8-character short ID is usually enough (`sessions show cfa3a7d5`). The prefix is matched against transcript filenames in both harnesses, case-insensitively. A prefix that matches several sessions prints up to 10 candidates and exits 2; one that matches none exits 1.
 
 This reads a pi or Claude Code session file and emits a JSON record with session metadata, including date, harness, models used, tokens, cost, message count, and (with `--messages`) the full message history. Useful for integrating session data into scripts, archival systems, or analysis pipelines.
 

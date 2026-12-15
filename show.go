@@ -344,9 +344,73 @@ func projectName(cwd string) string {
 	return p
 }
 
-// runShow implements `sessions show <path> [--messages]`, emitting one
-// per-session JSON record. Returns an exit code.
-func runShow(argv []string, stdout, stderr io.Writer) int {
+const showUsage = "usage: sessions show <transcript.jsonl | session-id-prefix> [--messages]"
+
+// looksLikePath reports whether a show argument names a file rather than a
+// session ID: IDs never contain a separator or the .jsonl extension.
+func looksLikePath(arg string) bool {
+	return strings.ContainsRune(arg, filepath.Separator) || strings.HasSuffix(arg, ".jsonl")
+}
+
+// idFromFilename derives a session ID from a transcript filename: the stem for
+// Claude ("<uuid>.jsonl"), the part after the timestamp for pi
+// ("<ts>_<uuid>.jsonl").
+func idFromFilename(path string) string {
+	stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+	if idx := strings.Index(stem, "_"); idx >= 0 {
+		return stem[idx+1:]
+	}
+	return stem
+}
+
+// findByIDPrefix returns every transcript under the roots whose session ID
+// starts with prefix, case-insensitively. It matches on filenames only, so it
+// never parses a transcript.
+func findByIDPrefix(piRoot, claudeRoot, prefix string) []string {
+	prefix = strings.ToLower(prefix)
+	var matches []string
+	for _, f := range discoverIn(piRoot, claudeRoot, nil, nil, time.Time{}) {
+		if strings.HasPrefix(strings.ToLower(idFromFilename(f.path)), prefix) {
+			matches = append(matches, f.path)
+		}
+	}
+	return matches
+}
+
+// maxCandidates caps the ambiguous-prefix listing: a one-character prefix can
+// match thousands of sessions, and the caller only needs enough to lengthen it.
+const maxCandidates = 10
+
+// resolveShowTarget turns a show argument into a transcript path. A path is
+// returned as given; an ID prefix must match exactly one session. On failure it
+// writes the reason to stderr and returns a non-zero exit code.
+func resolveShowTarget(arg, piRoot, claudeRoot string, stderr io.Writer) (string, int) {
+	if looksLikePath(arg) {
+		return arg, 0
+	}
+	matches := findByIDPrefix(piRoot, claudeRoot, arg)
+	switch len(matches) {
+	case 0:
+		fmt.Fprintf(stderr, "no session ID starts with %q\n", arg)
+		return "", 1
+	case 1:
+		return matches[0], 0
+	default:
+		fmt.Fprintf(stderr, "session ID prefix %q is ambiguous; it matches:\n", arg)
+		for i, m := range matches {
+			if i == maxCandidates {
+				fmt.Fprintf(stderr, "  ... and %d more; use a longer prefix\n", len(matches)-maxCandidates)
+				break
+			}
+			fmt.Fprintf(stderr, "  %s  %s\n", idFromFilename(m), m)
+		}
+		return "", 2
+	}
+}
+
+// runShow implements `sessions show <path | id-prefix> [--messages]`,
+// emitting one per-session JSON record. Returns an exit code.
+func runShow(argv []string, piRoot, claudeRoot string, stdout, stderr io.Writer) int {
 	var path string
 	withMessages := false
 	for _, arg := range argv {
@@ -354,7 +418,7 @@ func runShow(argv []string, stdout, stderr io.Writer) int {
 		case arg == "--messages":
 			withMessages = true
 		case arg == "-h" || arg == "--help":
-			fmt.Fprintln(stdout, "usage: sessions show <transcript.jsonl> [--messages]")
+			fmt.Fprintln(stdout, showUsage)
 			return 0
 		case strings.HasPrefix(arg, "-"):
 			fmt.Fprintf(stderr, "unrecognized argument: %s\n", arg)
@@ -368,8 +432,12 @@ func runShow(argv []string, stdout, stderr io.Writer) int {
 		}
 	}
 	if path == "" {
-		fmt.Fprintln(stderr, "usage: sessions show <transcript.jsonl> [--messages]")
+		fmt.Fprintln(stderr, showUsage)
 		return 2
+	}
+	path, code := resolveShowTarget(path, piRoot, claudeRoot, stderr)
+	if code != 0 {
+		return code
 	}
 	if _, err := os.Stat(path); err != nil {
 		fmt.Fprintf(stderr, "cannot read transcript: %v\n", err)

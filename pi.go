@@ -2,17 +2,12 @@ package main
 
 import (
 	"path/filepath"
-	"strings"
 )
 
 // readPiSession parses one pi transcript. Returns nil if the file yields no
 // message events. Ports read_pi_session.
 func readPiSession(path string) *Session {
-	stem := strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
-	sessionID := stem
-	if idx := strings.Index(stem, "_"); idx >= 0 {
-		sessionID = stem[idx+1:]
-	}
+	sessionID := idFromFilename(path)
 
 	var cwd, name, model, provider, gitBranch string
 	var events []Event

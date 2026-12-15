@@ -13,7 +13,7 @@ import (
 func decodeRecord(t *testing.T, argv []string) (sessionRecord, int) {
 	t.Helper()
 	var out, errBuf bytes.Buffer
-	code := runShow(argv, &out, &errBuf)
+	code := runShow(argv, "", "", &out, &errBuf)
 	var rec sessionRecord
 	if out.Len() > 0 {
 		if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
@@ -155,7 +155,7 @@ func TestShowOmitsMessagesByDefault(t *testing.T) {
 	path := writeFile(t, dir, "sid.jsonl", content)
 
 	var out, errBuf bytes.Buffer
-	if code := runShow([]string{path}, &out, &errBuf); code != 0 {
+	if code := runShow([]string{path}, "", "", &out, &errBuf); code != 0 {
 		t.Fatalf("exit = %d, stderr=%s", code, errBuf.String())
 	}
 	if strings.Contains(out.String(), "\"messages\"") {
@@ -207,7 +207,79 @@ func TestShowPiHarnessDetection(t *testing.T) {
 // TestShowMissingFile: a nonexistent path exits non-zero without a record.
 func TestShowMissingFile(t *testing.T) {
 	var out, errBuf bytes.Buffer
-	if code := runShow([]string{"/no/such/file.jsonl"}, &out, &errBuf); code == 0 {
+	if code := runShow([]string{"/no/such/file.jsonl"}, "", "", &out, &errBuf); code == 0 {
 		t.Errorf("expected non-zero exit for missing file")
+	}
+}
+
+// idFixtures builds one pi and two Claude transcripts whose IDs come from
+// their filenames, for the ID-prefix lookup tests.
+func idFixtures(t *testing.T) (piRoot, claudeRoot string) {
+	t.Helper()
+	root := t.TempDir()
+	piRoot = filepath.Join(root, "pi")
+	claudeRoot = filepath.Join(root, "claude")
+	writeFile(t, filepath.Join(piRoot, "--Users-x-proj--"), "2026-08-05T14-00-00-000Z_019ff1a1-b6a9-7039-9f1b-6e07ba272d1b.jsonl",
+		`{"type":"session","version":3,"cwd":"/Users/x/proj","id":"019ff1a1-b6a9-7039-9f1b-6e07ba272d1b","timestamp":"2026-08-05T14:00:00Z"}
+{"type":"message","id":"m1","timestamp":"2026-08-05T14:00:01Z","message":{"role":"user","content":"pi hello"}}
+`)
+	for _, id := range []string{"cfa3a7d5-0000-0000-0000-000000000001", "cfa3a7d5-0000-0000-0000-000000000002"} {
+		writeFile(t, filepath.Join(claudeRoot, "-Users-x-proj"), id+".jsonl",
+			`{"type":"user","uuid":"u1","sessionId":"`+id+`","timestamp":"2026-08-05T10:01:00Z","message":{"content":"claude hello"}}
+`)
+	}
+	return piRoot, claudeRoot
+}
+
+// TestShowByIDPrefix: a unique ID prefix resolves to its transcript, in
+// either harness, case-insensitively.
+func TestShowByIDPrefix(t *testing.T) {
+	piRoot, claudeRoot := idFixtures(t)
+	cases := map[string]string{
+		"019ff1a1":                             "019ff1a1-b6a9-7039-9f1b-6e07ba272d1b",
+		"CFA3A7D5-0000-0000-0000-000000000002": "cfa3a7d5-0000-0000-0000-000000000002",
+	}
+	for arg, want := range cases {
+		var out, errBuf bytes.Buffer
+		if code := runShow([]string{arg}, piRoot, claudeRoot, &out, &errBuf); code != 0 {
+			t.Fatalf("%s: exit = %d, stderr=%s", arg, code, errBuf.String())
+		}
+		var rec sessionRecord
+		if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
+			t.Fatalf("%s: invalid JSON: %v", arg, err)
+		}
+		if rec.SessionID != want {
+			t.Errorf("%s: session_id = %q, want %q", arg, rec.SessionID, want)
+		}
+	}
+}
+
+// TestShowAmbiguousIDPrefix: a prefix matching several sessions emits no
+// record and lists every candidate so the caller can pick one.
+func TestShowAmbiguousIDPrefix(t *testing.T) {
+	piRoot, claudeRoot := idFixtures(t)
+	var out, errBuf bytes.Buffer
+	if code := runShow([]string{"cfa3a7d5"}, piRoot, claudeRoot, &out, &errBuf); code != 2 {
+		t.Fatalf("exit = %d, want 2", code)
+	}
+	if out.Len() != 0 {
+		t.Errorf("ambiguous prefix should emit no record, got:\n%s", out.String())
+	}
+	for _, id := range []string{"cfa3a7d5-0000-0000-0000-000000000001", "cfa3a7d5-0000-0000-0000-000000000002"} {
+		if !strings.Contains(errBuf.String(), id) {
+			t.Errorf("stderr should list %s:\n%s", id, errBuf.String())
+		}
+	}
+}
+
+// TestShowUnknownIDPrefix: no match exits 1 and names the prefix.
+func TestShowUnknownIDPrefix(t *testing.T) {
+	piRoot, claudeRoot := idFixtures(t)
+	var out, errBuf bytes.Buffer
+	if code := runShow([]string{"deadbeef"}, piRoot, claudeRoot, &out, &errBuf); code != 1 {
+		t.Fatalf("exit = %d, want 1", code)
+	}
+	if !strings.Contains(errBuf.String(), "deadbeef") {
+		t.Errorf("stderr should name the prefix: %s", errBuf.String())
 	}
 }

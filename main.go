@@ -44,7 +44,7 @@ type jsonRow struct {
 // inject fixtures. Returns an exit code.
 func run(argv []string, piRoot, claudeRoot string, stdout, stderr io.Writer, now time.Time) int {
 	if len(argv) > 0 && argv[0] == "show" {
-		return runShow(argv[1:], stdout, stderr)
+		return runShow(argv[1:], piRoot, claudeRoot, stdout, stderr)
 	}
 
 	opts := &options{}
